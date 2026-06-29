@@ -1,0 +1,8 @@
+## Interface: 20504
+## Title: SealTwistAssistant
+## Notes: Swing timer and twist helper for Retribution Paladin on TBC 2.5.5
+## Author: Perplexity
+## Version: 1.0.0
+## SavedVariables: SealTwistAssistantDB
+
+SealTwistAssistant.lua
