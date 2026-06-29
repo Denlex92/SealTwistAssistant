@@ -26,6 +26,8 @@ local state = {
     lastSoundAt = 0,
     activeSealName = nil,
     activeSealTexture = nil,
+    activeSealDuration = 0,
+    activeSealExpiration = 0,
     showTwistBannerUntil = 0,
     twistArmed = false,
     notFacing = false,
@@ -73,6 +75,17 @@ local sealTextures = {
     righteousness = CLASSIC_SPELL_TEXTURES["Seal of Righteousness"],
     crusader = CLASSIC_SPELL_TEXTURES["Seal of the Crusader"],
     vengeance = CLASSIC_SPELL_TEXTURES["Seal of Vengeance"],
+}
+
+local sealLookup = {
+    [spellNames.command] = true,
+    [spellNames.martyr] = true,
+    [spellNames.justice] = true,
+    [spellNames.wisdom] = true,
+    [spellNames.light] = true,
+    [spellNames.righteousness] = true,
+    [spellNames.crusader] = true,
+    [spellNames.vengeance] = true,
 }
 
 local function copyDefaults(src, dst)
@@ -196,6 +209,30 @@ end
 local function clearSealIcon()
     state.activeSealName = nil
     state.activeSealTexture = nil
+    state.activeSealDuration = 0
+    state.activeSealExpiration = 0
+end
+
+local function refreshSealFromBuffs()
+    local found = false
+
+    for i = 1, 40 do
+        local name, icon, count, dispelType, duration, expirationTime = UnitBuff("player", i)
+        if not name then break end
+
+        if sealLookup[name] then
+            state.activeSealName = name
+            state.activeSealTexture = icon or getSpellTextureByName(name) or CLASSIC_SPELL_TEXTURES[name]
+            state.activeSealDuration = duration or 0
+            state.activeSealExpiration = expirationTime or 0
+            found = true
+            break
+        end
+    end
+
+    if not found then
+        clearSealIcon()
+    end
 end
 
 local function isTargetAttackable()
@@ -232,8 +269,8 @@ local function isInMeleeRange()
         end
     end
 
-    local inRange = IsSpellInRange("Attack", "target")
-    if inRange == 1 then
+    local attackRange = IsSpellInRange("Attack", "target")
+    if attackRange == 1 then
         return true
     end
 
@@ -269,6 +306,8 @@ end
 local function updateSealIcon()
     if not ui.icon then return end
 
+    refreshSealFromBuffs()
+
     if state.activeSealTexture then
         ui.icon:SetTexture(state.activeSealTexture)
         ui.icon:SetAlpha(1)
@@ -279,6 +318,46 @@ local function updateSealIcon()
         ui.icon:SetAlpha(0)
         ui.iconFrame:SetBackdropBorderColor(0.20, 0.20, 0.20, 0.45)
         ui.iconFrame:Show()
+    end
+end
+
+local function updateSealCooldown()
+    if not ui.iconCooldown or not ui.iconTimeText then return end
+
+    if state.activeSealName and state.activeSealDuration and state.activeSealDuration > 0 and state.activeSealExpiration and state.activeSealExpiration > 0 then
+        local startTime = state.activeSealExpiration - state.activeSealDuration
+        local remaining = state.activeSealExpiration - GetTime()
+
+        if remaining < 0 then remaining = 0 end
+
+        ui.iconCooldown:SetCooldown(startTime, state.activeSealDuration)
+        ui.iconCooldown:Show()
+
+        if remaining > 0 then
+            if remaining >= 10 then
+                ui.iconTimeText:SetText(string.format("%.0f", remaining))
+            else
+                ui.iconTimeText:SetText(string.format("%.1f", remaining))
+            end
+
+            if remaining <= 5 then
+                ui.iconTimeText:SetTextColor(1.0, 0.2, 0.2)
+            elseif remaining <= 10 then
+                ui.iconTimeText:SetTextColor(1.0, 0.82, 0.15)
+            else
+                ui.iconTimeText:SetTextColor(1.0, 1.0, 1.0)
+            end
+
+            ui.iconTimeText:Show()
+        else
+            ui.iconTimeText:SetText("")
+            ui.iconTimeText:Hide()
+        end
+    else
+        ui.iconCooldown:SetCooldown(0, 0)
+        ui.iconCooldown:Hide()
+        ui.iconTimeText:SetText("")
+        ui.iconTimeText:Hide()
     end
 end
 
@@ -320,19 +399,24 @@ local function updateWindfury()
     end
 
     ui.wfFrame:Show()
-
-    local hasMainHandEnchant, mainHandExpiration = GetWeaponEnchantInfo()
     ui.wfIcon:SetTexture(WF_TEXTURE)
 
+    local hasMainHandEnchant, mainHandExpiration = GetWeaponEnchantInfo()
+
     if hasMainHandEnchant then
-        local seconds = mainHandExpiration and math.ceil(mainHandExpiration / 1000) or 0
+        local seconds = 0
+        if mainHandExpiration and mainHandExpiration > 0 then
+            seconds = math.ceil(mainHandExpiration / 1000)
+        end
+
         ui.wfIcon:SetVertexColor(1, 1, 1, 1)
         ui.wfIcon:SetAlpha(1)
         ui.wfFrame:SetBackdropBorderColor(0.20, 0.70, 1.00, 0.95)
-        ui.wfText:SetText(seconds > 0 and tostring(seconds) or "")
-        if seconds <= 30 then
+        ui.wfText:SetText(seconds > 0 and tostring(seconds) or "WF")
+
+        if seconds > 0 and seconds <= 30 then
             ui.wfText:SetTextColor(1.0, 0.25, 0.20)
-        elseif seconds <= 120 then
+        elseif seconds > 0 and seconds <= 120 then
             ui.wfText:SetTextColor(1.0, 0.82, 0.15)
         else
             ui.wfText:SetTextColor(1.0, 1.0, 1.0)
@@ -340,10 +424,12 @@ local function updateWindfury()
     else
         local t = GetTime()
         local pulse = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(t * 6))
+        ui.wfIcon:SetTexture(WF_TEXTURE)
         ui.wfIcon:SetVertexColor(1.0, 0.15, 0.15, 1.0)
         ui.wfIcon:SetAlpha(pulse)
         ui.wfFrame:SetBackdropBorderColor(1.0, 0.15, 0.15, 0.95)
-        ui.wfText:SetText("")
+        ui.wfText:SetText("WF")
+        ui.wfText:SetTextColor(1.0, 0.25, 0.20)
     end
 end
 
@@ -368,6 +454,11 @@ local function applyPosition()
     ui.icon:SetPoint("TOPLEFT", ui.iconFrame, "TOPLEFT", 5, -5)
     ui.icon:SetSize(db.iconSize - 10, db.iconSize - 10)
 
+    ui.iconCooldown:SetAllPoints(ui.icon)
+
+    ui.iconTimeText:ClearAllPoints()
+    ui.iconTimeText:SetPoint("BOTTOM", ui.iconFrame, "BOTTOM", 0, 4)
+
     ui.wfFrame:SetSize(db.iconSize, db.iconSize)
     ui.wfFrame:ClearAllPoints()
     ui.wfFrame:SetPoint("LEFT", ui.iconFrame, "RIGHT", 4, 0)
@@ -375,11 +466,15 @@ local function applyPosition()
     ui.wfIcon:SetPoint("TOPLEFT", ui.wfFrame, "TOPLEFT", 5, -5)
     ui.wfIcon:SetSize(db.iconSize - 10, db.iconSize - 10)
 
+    ui.wfText:ClearAllPoints()
     ui.wfText:SetPoint("BOTTOMRIGHT", ui.wfFrame, "BOTTOMRIGHT", -3, 3)
 
     ui.banner:ClearAllPoints()
     ui.banner:SetPoint("BOTTOM", ui.bar, "TOP", 0, 18)
     ui.banner:SetWidth(db.width)
+
+    updateTickMarks()
+    updateTwistZoneMarker()
 end
 
 local function getBarColor(remaining)
@@ -408,6 +503,7 @@ end
 local function updateBar()
     updateGroupState()
     updateSealIcon()
+    updateSealCooldown()
     updateWindfury()
 
     if shouldShowFrame() then
@@ -513,50 +609,50 @@ local function createConfigPanel()
     info:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
     info:SetWidth(560)
     info:SetJustifyH("LEFT")
-    info:SetText("Swing bar для seal twist, WF таймер, активная печать, OUT OF RANGE, баннер удачного твиста.")
+    info:SetText("Swing bar for seal twisting, seal timer, WF reminder, active seal icon, range/facing checks, and success banner.")
 
-    panel.twistSlider = createSlider(panel, "SealTwistAssistantTwistSlider", 0.10, 0.80, 0.01, "Twist window (сек)", "TOPLEFT", 20, -90, function(self, value)
+    panel.twistSlider = createSlider(panel, "SealTwistAssistantTwistSlider", 0.10, 0.80, 0.01, "Twist window (sec)", "TOPLEFT", 20, -90, function(self, value)
         value = tonumber(string.format("%.2f", value))
         SealTwistAssistantDB.twistWindow = value
-        _G[self:GetName() .. "Text"]:SetText("Twist window (сек): " .. value)
+        _G[self:GetName() .. "Text"]:SetText("Twist window (sec): " .. value)
         updateTwistZoneMarker()
     end)
 
-    panel.preGlowSlider = createSlider(panel, "SealTwistAssistantPreGlowSlider", 0.20, 1.50, 0.01, "Pre-warning (сек)", "TOPLEFT", 20, -150, function(self, value)
+    panel.preGlowSlider = createSlider(panel, "SealTwistAssistantPreGlowSlider", 0.20, 1.50, 0.01, "Pre-warning (sec)", "TOPLEFT", 20, -150, function(self, value)
         value = tonumber(string.format("%.2f", value))
         SealTwistAssistantDB.preGlowWindow = value
-        _G[self:GetName() .. "Text"]:SetText("Pre-warning (сек): " .. value)
+        _G[self:GetName() .. "Text"]:SetText("Pre-warning (sec): " .. value)
     end)
 
-    panel.widthSlider = createSlider(panel, "SealTwistAssistantWidthSlider", 180, 560, 1, "Ширина бара", "TOPLEFT", 20, -210, function(self, value)
+    panel.widthSlider = createSlider(panel, "SealTwistAssistantWidthSlider", 180, 560, 1, "Bar width", "TOPLEFT", 20, -210, function(self, value)
         SealTwistAssistantDB.width = math.floor(value + 0.5)
-        _G[self:GetName() .. "Text"]:SetText("Ширина бара: " .. SealTwistAssistantDB.width)
+        _G[self:GetName() .. "Text"]:SetText("Bar width: " .. SealTwistAssistantDB.width)
         applyPosition()
     end)
 
-    panel.scaleSlider = createSlider(panel, "SealTwistAssistantScaleSlider", 0.7, 1.6, 0.01, "Масштаб", "TOPLEFT", 20, -270, function(self, value)
+    panel.scaleSlider = createSlider(panel, "SealTwistAssistantScaleSlider", 0.7, 1.6, 0.01, "Scale", "TOPLEFT", 20, -270, function(self, value)
         value = tonumber(string.format("%.2f", value))
         SealTwistAssistantDB.scale = value
-        _G[self:GetName() .. "Text"]:SetText("Масштаб: " .. value)
+        _G[self:GetName() .. "Text"]:SetText("Scale: " .. value)
         applyPosition()
     end)
 
-    panel.alphaSlider = createSlider(panel, "SealTwistAssistantAlphaSlider", 0.3, 1.0, 0.01, "Прозрачность", "TOPLEFT", 20, -330, function(self, value)
+    panel.alphaSlider = createSlider(panel, "SealTwistAssistantAlphaSlider", 0.3, 1.0, 0.01, "Alpha", "TOPLEFT", 20, -330, function(self, value)
         value = tonumber(string.format("%.2f", value))
         SealTwistAssistantDB.alpha = value
-        _G[self:GetName() .. "Text"]:SetText("Прозрачность: " .. value)
+        _G[self:GetName() .. "Text"]:SetText("Alpha: " .. value)
         applyPosition()
     end)
 
-    panel.soundCheck = createCheckbox(panel, "SealTwistAssistantSoundCheck", "Звук при входе в twist window", "TOPLEFT", 300, -96, function(self)
+    panel.soundCheck = createCheckbox(panel, "SealTwistAssistantSoundCheck", "Play sound when twist window opens", "TOPLEFT", 300, -96, function(self)
         SealTwistAssistantDB.sound = self:GetChecked() and true or false
     end)
 
-    panel.lockCheck = createCheckbox(panel, "SealTwistAssistantLockCheck", "Закрепить бар", "TOPLEFT", 300, -126, function(self)
+    panel.lockCheck = createCheckbox(panel, "SealTwistAssistantLockCheck", "Lock bar", "TOPLEFT", 300, -126, function(self)
         SealTwistAssistantDB.locked = self:GetChecked() and true or false
     end)
 
-    panel.onlySealCheck = createCheckbox(panel, "SealTwistAssistantOnlySealCheck", "Показывать только с активной печатью", "TOPLEFT", 300, -156, function(self)
+    panel.onlySealCheck = createCheckbox(panel, "SealTwistAssistantOnlySealCheck", "Show only with active seal", "TOPLEFT", 300, -156, function(self)
         SealTwistAssistantDB.showOnlyWithSeal = self:GetChecked() and true or false
     end)
 
@@ -592,6 +688,7 @@ local function slashCommand(msg)
         applyPosition()
         updateConfigPanelValues()
         updateSealIcon()
+        updateSealCooldown()
         ui.main:Show()
     end
 end
@@ -689,6 +786,19 @@ local function createMainUI()
     ui.icon = icon
     icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
+    local iconCooldown = CreateFrame("Cooldown", nil, iconFrame, "CooldownFrameTemplate")
+    ui.iconCooldown = iconCooldown
+    iconCooldown:SetReverse(true)
+    iconCooldown:SetHideCountdownNumbers(true)
+    iconCooldown:Hide()
+
+    local iconTimeText = iconFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    ui.iconTimeText = iconTimeText
+    iconTimeText:SetShadowOffset(1, -1)
+    iconTimeText:SetShadowColor(0, 0, 0, 1)
+    iconTimeText:SetText("")
+    iconTimeText:Hide()
+
     local wfFrame = CreateFrame("Frame", nil, f, BackdropTemplateMixin and "BackdropTemplate")
     ui.wfFrame = wfFrame
     wfFrame:SetBackdrop({
@@ -735,6 +845,7 @@ STA:SetScript("OnEvent", function(self, event, ...)
         updateConfigPanelValues()
         updateGroupState()
         updateSealIcon()
+        updateSealCooldown()
         ui.main:Show()
 
     elseif event == "PLAYER_ENTERING_WORLD" then
@@ -742,9 +853,17 @@ STA:SetScript("OnEvent", function(self, event, ...)
         scanSpellbook()
         updateGroupState()
         updateSealIcon()
+        updateSealCooldown()
 
     elseif event == "SPELLS_CHANGED" then
         scanSpellbook()
+
+    elseif event == "UNIT_AURA" then
+        local unit = ...
+        if unit == "player" then
+            updateSealIcon()
+            updateSealCooldown()
+        end
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         state.notFacing = false
@@ -772,7 +891,7 @@ STA:SetScript("OnEvent", function(self, event, ...)
         end
 
     elseif event == "COMBAT_LOG_EVENT_UNFILTERED" then
-        local _, subevent, _, sourceGUID, sourceName, sourceFlags, sourceRaidFlags, destGUID, destName, destFlags, destRaidFlags, spellId, spellName = CombatLogGetCurrentEventInfo()
+        local _, subevent, _, sourceGUID, _, _, _, _, _, _, _, _, spellName = CombatLogGetCurrentEventInfo()
         if sourceGUID ~= UnitGUID("player") then return end
 
         if subevent == "SWING_DAMAGE" or subevent == "SWING_MISSED" then
@@ -805,6 +924,7 @@ STA:SetScript("OnEvent", function(self, event, ...)
             end
 
             updateSealIcon()
+            updateSealCooldown()
         end
     end
 end)
@@ -812,6 +932,7 @@ end)
 STA:RegisterEvent("ADDON_LOADED")
 STA:RegisterEvent("PLAYER_ENTERING_WORLD")
 STA:RegisterEvent("SPELLS_CHANGED")
+STA:RegisterEvent("UNIT_AURA")
 STA:RegisterEvent("PLAYER_TARGET_CHANGED")
 STA:RegisterEvent("UNIT_ATTACK_SPEED")
 STA:RegisterEvent("GROUP_ROSTER_UPDATE")
